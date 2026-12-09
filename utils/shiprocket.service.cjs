@@ -12,7 +12,7 @@ class ShiprocketService {
     this.email = process.env.SHIPROCKET_EMAIL || '';
     this.apiKey = process.env.SHIPROCKET_API_KEY || '';
     this.defaultPickupPincode = process.env.SHIPROCKET_DEFAULT_PICKUP_PINCODE || '500011';
-    this.defaultPickupLocation = process.env.SHIPROCKET_PICKUP_LOCATION || 'Primary';
+    this.defaultPickupLocation = process.env.SHIPROCKET_PICKUP_LOCATION || 'Home';
     this.channelId = process.env.SHIPROCKET_CHANNEL_ID || '';
   }
 
@@ -127,7 +127,7 @@ class ShiprocketService {
   }
 
   // 3. CREATE ORDER / SHIPMENT IN SHIPROCKET
-  async createOrder({ order, items, pickupLocation = 'Primary' }) {
+  async createOrder({ order, items, pickupLocation }) {
     if (!order) throw new Error('Order data is required to create Shiprocket shipment');
 
     const orderNumber = order.order_number || `VL-${order.id || Date.now()}`;
@@ -168,7 +168,7 @@ class ShiprocketService {
     const payload = {
       order_id: String(order.id || orderNumber),
       order_date: orderDate,
-      pickup_location: pickupLocation || this.defaultPickupLocation || 'Primary',
+      pickup_location: pickupLocation || this.defaultPickupLocation || 'Home',
       channel_id: String(this.channelId || '12238334'),
       comment: order.order_notes || order.remark || 'ValueLife Organic Superstore Order',
       billing_customer_name: firstName,

@@ -494,15 +494,23 @@ router.post(['/api/payment/verify', '/api/payment/razorpay/verify'], async (req,
 router.post('/api/payment/razorpay/webhook', async (req, res) => {
   try {
     const secret = process.env.RAZORPAY_WEBHOOK_SECRET;
-    const signature = req.headers['x-razorpay-signature'];
-    
-    // SECURITY: Webhook payload must use raw bytes for accurate HMAC.
-    // If req.rawBody is not set by a prior middleware, it falls back to JSON.stringify,
-    // which may cause signature mismatch if whitespace differs.
+    const signature = String(req.headers['x-razorpay-signature'] || '');
+    if (!secret || !signature) {
+      return res.status(400).json({ error: 'Webhook secret or signature missing' });
+    }
+
+    // Raw request bytes captured via express.json verify middleware for exact HMAC validation
     const payloadString = req.rawBody ? req.rawBody : JSON.stringify(req.body);
     const expected = crypto.createHmac('sha256', secret).update(payloadString).digest('hex');
 
-    if (signature === expected) {
+    const sigBuf = Buffer.from(signature, 'utf8');
+    const expBuf = Buffer.from(expected, 'utf8');
+    const isValidSig = sigBuf.length === expBuf.length && crypto.timingSafeEqual(sigBuf, expBuf);
+    if (!isValidSig) {
+      return res.status(401).json({ error: 'Invalid webhook signature' });
+    }
+
+    if (isValidSig) {
       const event = req.body.event;
       const payload = req.body.payload?.payment?.entity || req.body.payload?.order?.entity;
 

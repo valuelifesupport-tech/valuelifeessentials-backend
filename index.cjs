@@ -20,6 +20,7 @@ const { setupHostingerMySQL } = require('./config/database.cjs');
 const errorHandler = require('./middleware/errorHandler.cjs');
 
 const app = express();
+app.disable('x-powered-by');
 
 // UNIVERSAL CORS & SECURITY HEADERS
 const DEFAULT_ALLOWED_ORIGINS = [
@@ -71,7 +72,7 @@ app.use((req, res, next) => {
       res.header('Vary', 'Origin');
     }
   } else {
-    res.header('Access-Control-Allow-Origin', '*');
+    res.header('Vary', 'Origin');
   }
   res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, PATCH, OPTIONS, HEAD');
 
@@ -114,7 +115,14 @@ app.use(cors({
   exposedHeaders: ['Content-Disposition', 'X-Total-Count']
 }));
 
-app.use(express.json({ limit: '50mb' }));
+app.use(express.json({
+  limit: '50mb',
+  verify: (req, _res, buf) => {
+    if (buf && buf.length) {
+      req.rawBody = buf.toString('utf8');
+    }
+  }
+}));
 app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 
 // STATIC UPLOADS SERVING

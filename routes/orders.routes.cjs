@@ -143,11 +143,17 @@ router.get('/api/orders/track', async (req, res) => {
     let order = null;
     try {
       const rows = await executeMySQL(
-        `SELECT id, order_number, customer_name, customer_phone, order_status, shipping_status, 
-                tracking_number, carrier, courier_name, total_amount, currency, created_at, items_json
-         FROM orders 
-         WHERE UPPER(order_number) = ? 
-            OR (phone != '' AND RIGHT(REPLACE(customer_phone, ' ', ''), 10) = ?)
+        `SELECT id, order_number, customer_name, customer_phone, order_status,
+                shiprocket_status, shiprocket_status AS shipping_status,
+                COALESCE(NULLIF(tracking_number, ''), shiprocket_awb, '') AS tracking_number,
+                COALESCE(NULLIF(shiprocket_courier_name, ''), courier_name, '') AS courier_name,
+                COALESCE(NULLIF(shiprocket_courier_name, ''), courier_name, '') AS carrier,
+                total_amount, currency, payment_mode, payment_status,
+                shipping_city, shipping_state, shipping_pincode, created_at, items_json
+         FROM orders
+         WHERE UPPER(order_number) = ?
+            OR (customer_phone IS NOT NULL AND customer_phone != ''
+                AND RIGHT(REPLACE(REPLACE(REPLACE(customer_phone, ' ', ''), '+', ''), '-', ''), 10) = ?)
          ORDER BY id DESC LIMIT 1`,
         [cleanOrderNum, phoneToSearch]
       );
@@ -157,10 +163,11 @@ router.get('/api/orders/track', async (req, res) => {
     if (!order) {
       try {
         order = db.prepare(
-          `SELECT id, order_number, customer_name, customer_phone, order_status, shipping_status,
-                  tracking_number, carrier, courier_name, total_amount, currency, created_at, items_json
-           FROM orders 
-           WHERE UPPER(order_number) = ? 
+          `SELECT id, order_number, customer_name, customer_phone, order_status,
+                  tracking_number, courier_name, total_amount, currency, payment_mode,
+                  shipping_city, shipping_state, shipping_pincode, created_at, items_json
+           FROM orders
+           WHERE UPPER(order_number) = ?
               OR (customer_phone IS NOT NULL AND customer_phone LIKE ?)
            ORDER BY id DESC LIMIT 1`
         ).get(cleanOrderNum, isPhoneQuery ? `%${cleanDigits}` : 'NON_MATCHING');
@@ -171,11 +178,14 @@ router.get('/api/orders/track', async (req, res) => {
       return res.status(404).json({ error: 'No order found with that order number or registered phone number' });
     }
 
-    // Mask sensitive phone digits to prevent PII harvesting
+    // Mask sensitive PII on unauthenticated endpoint while keeping destination summary usable
     if (order.customer_phone) {
       const digits = String(order.customer_phone).replace(/\D/g, '');
       order.customer_phone = digits.length >= 4 ? `******${digits.slice(-4)}` : '******';
     }
+    order.shipping_address = [order.shipping_city, order.shipping_state, order.shipping_pincode]
+      .filter(Boolean)
+      .join(', ');
 
     // Parse items
     if (order.items_json) {

@@ -8,11 +8,35 @@ function generateSlug(text) {
   return text.toString().toLowerCase().trim()
     .replace(/\s+/g, '-')
     .replace(/[^\w\-]+/g, '')
-    .replace(/\-\-+/g, '-');
+    .replace(/\-\-+/g, '-')
+    .replace(/^-+|-+$/g, '');
+}
+
+function setNoStoreHeaders(res) {
+  res.set('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  res.set('Pragma', 'no-cache');
+  res.set('Expires', '0');
+}
+
+async function resolveUniqueProductSlug(baseSlug, excludeId = null) {
+  const cleanBase = generateSlug(baseSlug || 'product') || 'product';
+  let candidate = cleanBase;
+  let counter = 1;
+  while (true) {
+    const sql = excludeId != null
+      ? 'SELECT id FROM products WHERE slug = ? AND id != ?'
+      : 'SELECT id FROM products WHERE slug = ?';
+    const params = excludeId != null ? [candidate, excludeId] : [candidate];
+    const existing = await executeMySQL(sql, params);
+    if (!existing || existing.length === 0) break;
+    candidate = `${cleanBase}-${counter++}`;
+  }
+  return candidate;
 }
 
 // GET Products Catalog with Filters, Search, Variants and Images
 router.get('/api/products', async (req, res) => {
+  setNoStoreHeaders(res);
   try {
     const { category, collection, search, min_price, max_price, sort } = req.query;
 
@@ -154,15 +178,25 @@ router.get('/api/products', async (req, res) => {
 
 // GET Product by Slug or ID
 router.get(['/api/products/slug/:slug', '/api/products/:slug'], async (req, res) => {
+  setNoStoreHeaders(res);
   try {
-    const param = req.params.slug;
+    const param = String(req.params.slug || '').trim();
+    const isNumericId = /^\d+$/.test(param);
     let prod = null;
 
-    const myRows = await executeMySQL('SELECT p.*, c.name as category_name, c.slug as category_slug FROM products p LEFT JOIN categories c ON p.category_id = c.id WHERE p.slug = ? OR p.id = ?', [param, param]);
+    const baseSelect = 'SELECT p.*, c.name as category_name, c.slug as category_slug FROM products p LEFT JOIN categories c ON p.category_id = c.id';
+    let myRows = await executeMySQL(`${baseSelect} WHERE p.slug = ? LIMIT 1`, [param]);
+    if ((!myRows || myRows.length === 0) && isNumericId) {
+      myRows = await executeMySQL(`${baseSelect} WHERE p.id = ? LIMIT 1`, [Number(param)]);
+    }
+
     if (myRows && myRows.length > 0) {
       prod = myRows[0];
     } else {
-      prod = db.prepare('SELECT p.*, c.name as category_name, c.slug as category_slug FROM products p LEFT JOIN categories c ON p.category_id = c.id WHERE p.slug = ? OR p.id = ?').get(param, param);
+      prod = db.prepare(`${baseSelect} WHERE p.slug = ? LIMIT 1`).get(param);
+      if (!prod && isNumericId) {
+        prod = db.prepare(`${baseSelect} WHERE p.id = ? LIMIT 1`).get(Number(param));
+      }
     }
 
     if (!prod) return res.status(404).json({ error: 'Product not found' });
@@ -170,7 +204,7 @@ router.get(['/api/products/slug/:slug', '/api/products/:slug'], async (req, res)
     // Variants, Images, Reviews
     const variants = await executeMySQL('SELECT * FROM product_variants WHERE product_id = ? ORDER BY id ASC', [prod.id]) || [];
     const images = await executeMySQL('SELECT * FROM product_images WHERE product_id = ? ORDER BY sort_order ASC', [prod.id]) || [];
-    const reviews = await executeMySQL('SELECT * FROM product_reviews WHERE product_id = ? AND status = "APPROVED" ORDER BY created_at DESC', [prod.id]) || [];
+    const reviews = await executeMySQL("SELECT * FROM product_reviews WHERE product_id = ? AND status = 'APPROVED' ORDER BY created_at DESC", [prod.id]) || [];
 
     prod.variants = variants;
     prod.images = images.map(i => i.image_url);
@@ -197,87 +231,99 @@ router.get(['/api/products/slug/:slug', '/api/products/:slug'], async (req, res)
     prod.gst_percent = effectiveSlugGst;
     prod.gst_rate = effectiveSlugGst;
 
-    // Fetch Related / Suggested Products with real reviews, ratings & variants
+    // Fetch Related / Suggested Products honoring admin-selected products or collections first
+    const fetchRelatedSummaryRows = async (whereSql, params = [], limitCount = 10) => {
+      const sql = `SELECT p.id, p.title, p.slug, p.price_inr, p.price_usd, p.compare_price_inr, p.compare_price_usd, 
+              p.price_inr as price, p.weight, p.gst_percent, p.gst_rate, p.thumbnail, p.image_url, p.category_id,
+              c.name as category_name, c.slug as category_slug,
+              COALESCE(pr.review_count, 0) as review_count,
+              COALESCE(pr.review_count, 0) as total_reviews,
+              COALESCE(ROUND(pr.avg_rating, 1), 0.0) as rating,
+              COALESCE(ROUND(pr.avg_rating, 1), 0.0) as avg_rating
+       FROM products p 
+       LEFT JOIN categories c ON p.category_id = c.id 
+       LEFT JOIN (
+         SELECT product_id, COUNT(*) as review_count, AVG(rating) as avg_rating 
+         FROM product_reviews 
+         WHERE status = 'APPROVED' 
+         GROUP BY product_id
+       ) pr ON p.id = pr.product_id
+       WHERE ${whereSql} AND (LOWER(p.status) = 'active' OR p.status IS NULL)
+       ORDER BY p.id DESC 
+       LIMIT ?`;
+      const myRowsRel = await executeMySQL(sql, [...params, limitCount]);
+      if (Array.isArray(myRowsRel) && myRowsRel.length > 0) return myRowsRel;
+      try {
+        return db.prepare(sql).all(...params, limitCount) || [];
+      } catch (e) {
+        return [];
+      }
+    };
+
+    const mergeUniqueRelated = (currentList, additions, limitCount = 10) => {
+      const seen = new Set(currentList.map(item => Number(item.id)));
+      const merged = [...currentList];
+      for (const item of (additions || [])) {
+        if (!item || Number(item.id) === Number(prod.id) || seen.has(Number(item.id))) continue;
+        seen.add(Number(item.id));
+        merged.push(item);
+        if (merged.length >= limitCount) break;
+      }
+      return merged;
+    };
+
     let related = [];
     try {
-      if (prod.category_id) {
-        related = await executeMySQL(
-          `SELECT p.id, p.title, p.slug, p.price_inr, p.price_usd, p.compare_price_inr, p.compare_price_usd, 
-                  p.price_inr as price, p.weight, p.gst_percent, p.gst_rate, p.thumbnail, p.image_url, p.category_id,
-                  c.name as category_name, c.slug as category_slug,
-                  COALESCE(pr.review_count, 0) as review_count,
-                  COALESCE(pr.review_count, 0) as total_reviews,
-                  COALESCE(ROUND(pr.avg_rating, 1), 0.0) as rating,
-                  COALESCE(ROUND(pr.avg_rating, 1), 0.0) as avg_rating
-           FROM products p 
-           LEFT JOIN categories c ON p.category_id = c.id 
-           LEFT JOIN (
-             SELECT product_id, COUNT(*) as review_count, AVG(rating) as avg_rating 
-             FROM product_reviews 
-             WHERE status = 'APPROVED' 
-             GROUP BY product_id
-           ) pr ON p.id = pr.product_id
-           WHERE p.id != ? AND p.category_id = ? AND (p.status = 'ACTIVE' OR p.status = 'active' OR p.status IS NULL)
-           ORDER BY p.id DESC 
-           LIMIT 10`,
-          [prod.id, prod.category_id]
-        );
-      }
-      if (!related || related.length < 4) {
-        const excludeIds = [prod.id, ...(related || []).map(r => r.id)];
-        const placeholders = excludeIds.map(() => '?').join(',');
-        const more = await executeMySQL(
-          `SELECT p.id, p.title, p.slug, p.price_inr, p.price_usd, p.compare_price_inr, p.compare_price_usd, 
-                  p.price_inr as price, p.weight, p.gst_percent, p.gst_rate, p.thumbnail, p.image_url, p.category_id,
-                  c.name as category_name, c.slug as category_slug,
-                  COALESCE(pr.review_count, 0) as review_count,
-                  COALESCE(pr.review_count, 0) as total_reviews,
-                  COALESCE(ROUND(pr.avg_rating, 1), 0.0) as rating,
-                  COALESCE(ROUND(pr.avg_rating, 1), 0.0) as avg_rating
-           FROM products p 
-           LEFT JOIN categories c ON p.category_id = c.id 
-           LEFT JOIN (
-             SELECT product_id, COUNT(*) as review_count, AVG(rating) as avg_rating 
-             FROM product_reviews 
-             WHERE status = 'APPROVED' 
-             GROUP BY product_id
-           ) pr ON p.id = pr.product_id
-           WHERE p.id NOT IN (${placeholders}) AND (p.status = 'ACTIVE' OR p.status = 'active' OR p.status IS NULL)
-           ORDER BY p.id DESC 
-           LIMIT ?`,
-          [...excludeIds, 10 - (related ? related.length : 0)]
-        );
-        if (more && more.length > 0) {
-          related = [...(related || []), ...more];
+      const parseIdList = (raw) => String(raw || '')
+        .split(',')
+        .map(v => Number(v.trim()))
+        .filter(n => Number.isInteger(n) && n > 0 && n !== Number(prod.id));
+
+      if ((prod.related_mode || 'PRODUCTS') === 'COLLECTIONS') {
+        const colIds = parseIdList(prod.related_collection_ids);
+        if (colIds.length > 0) {
+          const colPlaceholders = colIds.map(() => '?').join(',');
+          const colRows = await fetchRelatedSummaryRows(
+            `p.id != ? AND p.id IN (SELECT product_id FROM product_collections WHERE collection_id IN (${colPlaceholders}))`,
+            [prod.id, ...colIds],
+            10
+          );
+          related = mergeUniqueRelated(related, colRows, 10);
+        }
+      } else {
+        const selectedIds = parseIdList(prod.frequently_bought_ids);
+        if (selectedIds.length > 0) {
+          const idPlaceholders = selectedIds.map(() => '?').join(',');
+          const manualRows = await fetchRelatedSummaryRows(`p.id IN (${idPlaceholders})`, selectedIds, 10);
+          const orderMap = new Map(selectedIds.map((idVal, idx) => [idVal, idx]));
+          manualRows.sort((a, b) => (orderMap.get(Number(a.id)) ?? 999) - (orderMap.get(Number(b.id)) ?? 999));
+          related = mergeUniqueRelated(related, manualRows, 10);
         }
       }
-    } catch (e) {
-      console.error('MySQL related products error:', e.message);
-    }
 
-    if (!related || related.length === 0) {
-      try {
-        related = db.prepare(
-          `SELECT p.id, p.title, p.slug, p.price_inr, p.price_usd, p.compare_price_inr, p.compare_price_usd, 
-                  p.price_inr as price, p.weight, p.gst_percent, p.gst_rate, p.thumbnail, p.image_url, p.category_id,
-                  c.name as category_name, c.slug as category_slug,
-                  COALESCE(pr.review_count, 0) as review_count,
-                  COALESCE(pr.review_count, 0) as total_reviews,
-                  COALESCE(ROUND(pr.avg_rating, 1), 0.0) as rating,
-                  COALESCE(ROUND(pr.avg_rating, 1), 0.0) as avg_rating
-           FROM products p 
-           LEFT JOIN categories c ON p.category_id = c.id 
-           LEFT JOIN (
-             SELECT product_id, COUNT(*) as review_count, AVG(rating) as avg_rating 
-             FROM product_reviews 
-             WHERE status = 'APPROVED' 
-             GROUP BY product_id
-           ) pr ON p.id = pr.product_id
-           WHERE p.id != ? AND (p.status = 'ACTIVE' OR p.status = 'active' OR p.status IS NULL)
-           ORDER BY p.id DESC 
-           LIMIT 10`
-        ).all(prod.id);
-      } catch (e) {}
+      if (related.length < 4 && prod.category_id) {
+        const excludeIds = [prod.id, ...related.map(r => r.id)];
+        const exPlaceholders = excludeIds.map(() => '?').join(',');
+        const catRows = await fetchRelatedSummaryRows(
+          `p.id NOT IN (${exPlaceholders}) AND p.category_id = ?`,
+          [...excludeIds, prod.category_id],
+          10 - related.length
+        );
+        related = mergeUniqueRelated(related, catRows, 10);
+      }
+
+      if (related.length < 4) {
+        const excludeIds = [prod.id, ...related.map(r => r.id)];
+        const exPlaceholders = excludeIds.map(() => '?').join(',');
+        const more = await fetchRelatedSummaryRows(
+          `p.id NOT IN (${exPlaceholders})`,
+          excludeIds,
+          10 - related.length
+        );
+        related = mergeUniqueRelated(related, more, 10);
+      }
+    } catch (e) {
+      console.error('Related products fetch error:', e.message);
     }
 
     if (Array.isArray(related) && related.length > 0) {
@@ -325,17 +371,21 @@ router.post('/api/products', requireAdminAuth, async (req, res) => {
     const {
       description, sku, category_id, subcategory_id,
       images = [], variants = [], collections = [], is_best_product = 0,
-      vendor, product_type, tags, weight, country_of_origin, barcode
+      vendor, product_type, tags, weight, country_of_origin, barcode,
+      status: rawStatus
     } = req.body;
 
     // Accept both naming conventions for backward compatibility
     const title = req.body.title || req.body.name;
+    const status = ['Active', 'Draft', 'Archived'].includes(rawStatus) ? rawStatus : 'Active';
     const price_inr = req.body.price_inr != null ? Number(req.body.price_inr) : (req.body.price != null ? Number(req.body.price) : undefined);
     const price_usd = req.body.price_usd != null ? Number(req.body.price_usd) : (price_inr != null ? Math.round(price_inr / 83 * 100) / 100 : undefined);
-    const compare_price_inr = req.body.compare_price_inr != null ? Number(req.body.compare_price_inr) : (req.body.compare_price != null ? Number(req.body.compare_price) : null);
-    const compare_price_usd = req.body.compare_price_usd != null ? Number(req.body.compare_price_usd) : (compare_price_inr ? Math.round(compare_price_inr / 83 * 100) / 100 : null);
-    const cost_per_item_inr = req.body.cost_per_item_inr != null ? Number(req.body.cost_per_item_inr) : (req.body.cost_price != null ? Number(req.body.cost_price) : null);
-    const cost_per_item_usd = req.body.cost_per_item_usd != null ? Number(req.body.cost_per_item_usd) : (cost_per_item_inr ? Math.round(cost_per_item_inr / 83 * 100) / 100 : null);
+    const discount_inr = req.body.discount_inr != null && req.body.discount_inr !== '' ? Number(req.body.discount_inr) : price_inr;
+    const discount_usd = req.body.discount_usd != null && req.body.discount_usd !== '' ? Number(req.body.discount_usd) : price_usd;
+    const compare_price_inr = req.body.compare_price_inr != null && req.body.compare_price_inr !== '' ? Number(req.body.compare_price_inr) : (req.body.compare_price != null ? Number(req.body.compare_price) : null);
+    const compare_price_usd = req.body.compare_price_usd != null && req.body.compare_price_usd !== '' ? Number(req.body.compare_price_usd) : (compare_price_inr ? Math.round(compare_price_inr / 83 * 100) / 100 : null);
+    const cost_per_item_inr = req.body.cost_per_item_inr != null && req.body.cost_per_item_inr !== '' ? Number(req.body.cost_per_item_inr) : (req.body.cost_price != null ? Number(req.body.cost_price) : null);
+    const cost_per_item_usd = req.body.cost_per_item_usd != null && req.body.cost_per_item_usd !== '' ? Number(req.body.cost_per_item_usd) : (cost_per_item_inr ? Math.round(cost_per_item_inr / 83 * 100) / 100 : null);
     const stock = req.body.stock != null ? Number(req.body.stock) : (req.body.stock_quantity != null ? Number(req.body.stock_quantity) : 100);
     const rawGst = req.body.gst_percent !== undefined ? req.body.gst_percent : req.body.tax_rate;
     const gst_percent = (rawGst !== undefined && rawGst !== null && rawGst !== '' && !isNaN(Number(rawGst))) ? Number(rawGst) : null;
@@ -353,34 +403,26 @@ router.post('/api/products', requireAdminAuth, async (req, res) => {
     let productSku = sku ? String(sku).trim().toUpperCase() : await generateUniqueSku('VL');
     const rawSlugInput = req.body.slug !== undefined ? req.body.slug : req.body.url_handle;
     const cleanSlugInput = rawSlugInput ? String(rawSlugInput).replace(/^(https?:\/\/[^\/]+)?\/?(products\/)?/i, '').trim() : '';
-    let slug = cleanSlugInput ? generateSlug(cleanSlugInput) : generateSlug(title);
-    let finalSlug = slug;
-    let counter = 1;
-
-    while (true) {
-      const existing = await executeMySQL('SELECT id FROM products WHERE slug = ?', [finalSlug]);
-      if (!existing || existing.length === 0) break;
-      finalSlug = `${slug}-${counter++}`;
-    }
+    const finalSlug = await resolveUniqueProductSlug(cleanSlugInput || title);
 
     const primaryImage = images.length > 0 ? images[0] : (req.body.image_url || null);
 
-    // Insert Product into MySQL (including SEO fields)
+    // Insert Product into MySQL (including SEO & status fields)
     const myRes = await executeMySQL(
       `INSERT INTO products (
-        title, slug, description, price_inr, price_usd,
+        title, slug, description, price_inr, price_usd, discount_inr, discount_usd,
         compare_price_inr, compare_price_usd, cost_per_item_inr, cost_per_item_usd,
         sku, category_id, subcategory_id, stock, image_url,
         is_best_product, gst_percent, gst_rate, hs_code,
         vendor, product_type, tags, weight, country_of_origin, barcode, status,
         seo_title, seo_description, seo_keywords
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Active', ?, ?, ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
-        title, finalSlug, description || '', price_inr, price_usd,
+        title, finalSlug, description || '', price_inr, price_usd, discount_inr, discount_usd,
         compare_price_inr, compare_price_usd, cost_per_item_inr, cost_per_item_usd,
         productSku, category_id || null, subcategory_id || null, stock, primaryImage,
         is_best_product ? 1 : 0, gst_percent, gst_percent, hs_code,
-        vendor || 'VALUELIFE ESSENTIALS', product_type || '', tags || '', Number(weight) || 0.5, country_of_origin || 'India', barcode || null,
+        vendor || 'VALUELIFE ESSENTIALS', product_type || '', tags || '', Number(weight) || 0.5, country_of_origin || 'India', barcode || null, status,
         seo_title, seo_description, seo_keywords
       ]
     );
@@ -389,18 +431,18 @@ router.post('/api/products', requireAdminAuth, async (req, res) => {
     // Insert into SQLite
     try {
       db.prepare(`INSERT OR REPLACE INTO products (
-        id, title, slug, description, price_inr, price_usd,
+        id, title, slug, description, price_inr, price_usd, discount_inr, discount_usd,
         compare_price_inr, compare_price_usd, cost_per_item_inr, cost_per_item_usd,
         sku, category_id, subcategory_id, stock, image_url,
         is_best_product, gst_percent, gst_rate, hs_code,
         vendor, product_type, tags, weight, country_of_origin, barcode, status,
         seo_title, seo_description, seo_keywords
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Active', ?, ?, ?)`).run(
-        newId, title, finalSlug, description || '', price_inr, price_usd,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+        newId, title, finalSlug, description || '', price_inr, price_usd, discount_inr, discount_usd,
         compare_price_inr, compare_price_usd, cost_per_item_inr, cost_per_item_usd,
         productSku, category_id || null, subcategory_id || null, stock, primaryImage,
         is_best_product ? 1 : 0, gst_percent, gst_percent, hs_code,
-        vendor || 'VALUELIFE ESSENTIALS', product_type || '', tags || '', Number(weight) || 0.5, country_of_origin || 'India', barcode || null,
+        vendor || 'VALUELIFE ESSENTIALS', product_type || '', tags || '', Number(weight) || 0.5, country_of_origin || 'India', barcode || null, status,
         seo_title, seo_description, seo_keywords
       );
     } catch (e) {}
@@ -428,14 +470,28 @@ router.post('/api/products', requireAdminAuth, async (req, res) => {
       }
     }
 
-    // Collections
-    if (Array.isArray(collections)) {
-      for (const colId of collections) {
+    // Collections (accept both collections and collection_ids)
+    const resolvedCollections = Array.isArray(collections) && collections.length > 0
+      ? collections
+      : (Array.isArray(req.body.collection_ids) ? req.body.collection_ids : []);
+    if (resolvedCollections.length > 0) {
+      for (const colId of resolvedCollections) {
         await executeMySQL('INSERT IGNORE INTO product_collections (product_id, collection_id) VALUES (?, ?)', [newId, colId]);
       }
     }
 
-    res.json({ id: newId, title, name: title, slug: finalSlug, sku: productSku, price_inr, price: price_inr });
+    res.json({
+      id: newId,
+      title,
+      name: title,
+      slug: finalSlug,
+      sku: productSku,
+      status,
+      price_inr,
+      price: price_inr,
+      seo_title,
+      seo_description
+    });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -447,19 +503,35 @@ router.put('/api/products/:id', requireAdminAuth, async (req, res) => {
     const id = req.params.id;
     const {
       description, sku, category_id, subcategory_id,
-      images, variants, collections, is_best_product,
-      vendor, product_type, tags, weight, country_of_origin, barcode
+      images, variants, is_best_product,
+      vendor, product_type, tags, weight, country_of_origin, barcode,
+      status: rawStatus, specs_json, frequently_bought_ids, related_collection_ids, related_mode
     } = req.body;
+    const collections = Array.isArray(req.body.collections)
+      ? req.body.collections
+      : (Array.isArray(req.body.collection_ids) ? req.body.collection_ids : undefined);
 
     // Accept both naming conventions
     const title = req.body.title || req.body.name || undefined;
-    const price_inr = req.body.price_inr != null ? Number(req.body.price_inr) : (req.body.price != null ? Number(req.body.price) : undefined);
-    const price_usd = req.body.price_usd != null ? Number(req.body.price_usd) : (price_inr != null ? Math.round(price_inr / 83 * 100) / 100 : undefined);
-    const compare_price_inr = req.body.compare_price_inr != null ? Number(req.body.compare_price_inr) : (req.body.compare_price != null ? Number(req.body.compare_price) : undefined);
-    const compare_price_usd = req.body.compare_price_usd != null ? Number(req.body.compare_price_usd) : (compare_price_inr != null ? Math.round(compare_price_inr / 83 * 100) / 100 : undefined);
-    const cost_per_item_inr = req.body.cost_per_item_inr != null ? Number(req.body.cost_per_item_inr) : (req.body.cost_price != null ? Number(req.body.cost_price) : undefined);
-    const cost_per_item_usd = req.body.cost_per_item_usd != null ? Number(req.body.cost_per_item_usd) : (cost_per_item_inr != null ? Math.round(cost_per_item_inr / 83 * 100) / 100 : undefined);
-    const stock = req.body.stock != null ? Number(req.body.stock) : (req.body.stock_quantity != null ? Number(req.body.stock_quantity) : undefined);
+    const status = ['Active', 'Draft', 'Archived'].includes(rawStatus) ? rawStatus : undefined;
+    const price_inr = req.body.price_inr != null && req.body.price_inr !== '' ? Number(req.body.price_inr) : (req.body.price != null && req.body.price !== '' ? Number(req.body.price) : undefined);
+    const price_usd = req.body.price_usd != null && req.body.price_usd !== '' ? Number(req.body.price_usd) : (price_inr != null ? Math.round(price_inr / 83 * 100) / 100 : undefined);
+    const discount_inr = req.body.discount_inr != null && req.body.discount_inr !== '' ? Number(req.body.discount_inr) : price_inr;
+    const discount_usd = req.body.discount_usd != null && req.body.discount_usd !== '' ? Number(req.body.discount_usd) : price_usd;
+
+    const hasCompareInr = req.body.compare_price_inr !== undefined || req.body.compare_price !== undefined;
+    const rawCompInr = req.body.compare_price_inr !== undefined ? req.body.compare_price_inr : req.body.compare_price;
+    const compare_price_inr = (hasCompareInr && rawCompInr !== null && rawCompInr !== '' && !isNaN(Number(rawCompInr))) ? Number(rawCompInr) : null;
+
+    const hasCompareUsd = req.body.compare_price_usd !== undefined || hasCompareInr;
+    const rawCompUsd = req.body.compare_price_usd;
+    const compare_price_usd = (rawCompUsd !== undefined && rawCompUsd !== null && rawCompUsd !== '' && !isNaN(Number(rawCompUsd)))
+      ? Number(rawCompUsd)
+      : (compare_price_inr ? Math.round(compare_price_inr / 83 * 100) / 100 : null);
+
+    const cost_per_item_inr = req.body.cost_per_item_inr != null && req.body.cost_per_item_inr !== '' ? Number(req.body.cost_per_item_inr) : (req.body.cost_price != null && req.body.cost_price !== '' ? Number(req.body.cost_price) : undefined);
+    const cost_per_item_usd = req.body.cost_per_item_usd != null && req.body.cost_per_item_usd !== '' ? Number(req.body.cost_per_item_usd) : (cost_per_item_inr != null ? Math.round(cost_per_item_inr / 83 * 100) / 100 : undefined);
+    const stock = req.body.stock != null && req.body.stock !== '' ? Number(req.body.stock) : (req.body.stock_quantity != null && req.body.stock_quantity !== '' ? Number(req.body.stock_quantity) : undefined);
     const hasGstField = (req.body.gst_percent !== undefined) || (req.body.tax_rate !== undefined);
     let resolvedGst = null;
     if (hasGstField) {
@@ -480,21 +552,24 @@ router.put('/api/products/:id', requireAdminAuth, async (req, res) => {
     const hasSeoKeywords = req.body.seo_keywords !== undefined;
     const seo_keywords = hasSeoKeywords ? (req.body.seo_keywords ? String(req.body.seo_keywords).trim() : '') : null;
 
-    // Build slug from custom slug/url_handle or title
+    // Build collision-free slug from custom slug/url_handle or title
     let slug = undefined;
     const rawSlugInput = req.body.slug !== undefined ? req.body.slug : req.body.url_handle;
     if (rawSlugInput !== undefined && rawSlugInput !== null && String(rawSlugInput).trim() !== '') {
       const cleanSlugInput = String(rawSlugInput).replace(/^(https?:\/\/[^\/]+)?\/?(products\/)?/i, '').trim();
-      slug = generateSlug(cleanSlugInput);
+      slug = await resolveUniqueProductSlug(cleanSlugInput, id);
     } else if (title) {
-      slug = generateSlug(title);
+      slug = await resolveUniqueProductSlug(title, id);
     }
 
     await executeMySQL(
       `UPDATE products SET
         title = COALESCE(?, title), slug = COALESCE(?, slug), description = COALESCE(?, description),
+        status = COALESCE(?, status), barcode = COALESCE(?, barcode),
         price_inr = COALESCE(?, price_inr), price_usd = COALESCE(?, price_usd),
-        compare_price_inr = COALESCE(?, compare_price_inr), compare_price_usd = COALESCE(?, compare_price_usd),
+        discount_inr = COALESCE(?, discount_inr), discount_usd = COALESCE(?, discount_usd),
+        compare_price_inr = CASE WHEN ? = 1 THEN ? ELSE compare_price_inr END,
+        compare_price_usd = CASE WHEN ? = 1 THEN ? ELSE compare_price_usd END,
         cost_per_item_inr = COALESCE(?, cost_per_item_inr), cost_per_item_usd = COALESCE(?, cost_per_item_usd),
         sku = COALESCE(?, sku), category_id = COALESCE(?, category_id), subcategory_id = COALESCE(?, subcategory_id),
         stock = COALESCE(?, stock), image_url = COALESCE(?, image_url),
@@ -504,14 +579,21 @@ router.put('/api/products/:id', requireAdminAuth, async (req, res) => {
         hs_code = COALESCE(?, hs_code),
         vendor = COALESCE(?, vendor), product_type = COALESCE(?, product_type), tags = COALESCE(?, tags),
         weight = COALESCE(?, weight), country_of_origin = COALESCE(?, country_of_origin),
+        specs_json = COALESCE(?, specs_json),
+        frequently_bought_ids = COALESCE(?, frequently_bought_ids),
+        related_collection_ids = COALESCE(?, related_collection_ids),
+        related_mode = COALESCE(?, related_mode),
         seo_title = CASE WHEN ? = 1 THEN ? ELSE seo_title END,
         seo_description = CASE WHEN ? = 1 THEN ? ELSE seo_description END,
         seo_keywords = CASE WHEN ? = 1 THEN ? ELSE seo_keywords END
       WHERE id = ?`,
       [
         title, slug, description,
+        status, barcode,
         price_inr, price_usd,
-        compare_price_inr, compare_price_usd,
+        discount_inr, discount_usd,
+        hasCompareInr ? 1 : 0, compare_price_inr,
+        hasCompareUsd ? 1 : 0, compare_price_usd,
         cost_per_item_inr, cost_per_item_usd,
         sku, category_id, subcategory_id,
         stock, primaryImage,
@@ -521,6 +603,7 @@ router.put('/api/products/:id', requireAdminAuth, async (req, res) => {
         hs_code,
         vendor, product_type, tags,
         weight ? Number(weight) : null, country_of_origin,
+        specs_json, frequently_bought_ids, related_collection_ids, related_mode,
         hasSeoTitle ? 1 : 0, seo_title,
         hasSeoDesc ? 1 : 0, seo_description,
         hasSeoKeywords ? 1 : 0, seo_keywords,
@@ -533,8 +616,11 @@ router.put('/api/products/:id', requireAdminAuth, async (req, res) => {
       db.prepare(
         `UPDATE products SET
           title = COALESCE(?, title), slug = COALESCE(?, slug), description = COALESCE(?, description),
+          status = COALESCE(?, status), barcode = COALESCE(?, barcode),
           price_inr = COALESCE(?, price_inr), price_usd = COALESCE(?, price_usd),
-          compare_price_inr = COALESCE(?, compare_price_inr), compare_price_usd = COALESCE(?, compare_price_usd),
+          discount_inr = COALESCE(?, discount_inr), discount_usd = COALESCE(?, discount_usd),
+          compare_price_inr = CASE WHEN ? = 1 THEN ? ELSE compare_price_inr END,
+          compare_price_usd = CASE WHEN ? = 1 THEN ? ELSE compare_price_usd END,
           cost_per_item_inr = COALESCE(?, cost_per_item_inr), cost_per_item_usd = COALESCE(?, cost_per_item_usd),
           sku = COALESCE(?, sku), category_id = COALESCE(?, category_id), subcategory_id = COALESCE(?, subcategory_id),
           stock = COALESCE(?, stock), image_url = COALESCE(?, image_url),
@@ -542,14 +628,21 @@ router.put('/api/products/:id', requireAdminAuth, async (req, res) => {
           hs_code = COALESCE(?, hs_code),
           vendor = COALESCE(?, vendor), product_type = COALESCE(?, product_type), tags = COALESCE(?, tags),
           weight = COALESCE(?, weight), country_of_origin = COALESCE(?, country_of_origin),
+          specs_json = COALESCE(?, specs_json),
+          frequently_bought_ids = COALESCE(?, frequently_bought_ids),
+          related_collection_ids = COALESCE(?, related_collection_ids),
+          related_mode = COALESCE(?, related_mode),
           seo_title = CASE WHEN ? = 1 THEN ? ELSE seo_title END,
           seo_description = CASE WHEN ? = 1 THEN ? ELSE seo_description END,
           seo_keywords = CASE WHEN ? = 1 THEN ? ELSE seo_keywords END
         WHERE id = ?`
       ).run(
         title, slug, description,
+        status, barcode,
         price_inr, price_usd,
-        compare_price_inr, compare_price_usd,
+        discount_inr, discount_usd,
+        hasCompareInr ? 1 : 0, compare_price_inr,
+        hasCompareUsd ? 1 : 0, compare_price_usd,
         cost_per_item_inr, cost_per_item_usd,
         sku, category_id, subcategory_id,
         stock, primaryImage,
@@ -557,6 +650,7 @@ router.put('/api/products/:id', requireAdminAuth, async (req, res) => {
         hs_code,
         vendor, product_type, tags,
         weight ? Number(weight) : null, country_of_origin,
+        specs_json, frequently_bought_ids, related_collection_ids, related_mode,
         hasSeoTitle ? 1 : 0, seo_title,
         hasSeoDesc ? 1 : 0, seo_description,
         hasSeoKeywords ? 1 : 0, seo_keywords,
@@ -579,9 +673,12 @@ router.put('/api/products/:id', requireAdminAuth, async (req, res) => {
         const vSku = v.sku ? String(v.sku).trim().toUpperCase() : await generateUniqueSku('VL');
         const vPriceInr = Number(v.price_inr || v.price || price_inr || 0);
         const vPriceUsd = Number(v.price_usd || (Math.round(vPriceInr / 83 * 100) / 100));
+        const vStock = (v.stock !== undefined && v.stock !== null && v.stock !== '')
+          ? Number(v.stock)
+          : ((v.stock_quantity !== undefined && v.stock_quantity !== null && v.stock_quantity !== '') ? Number(v.stock_quantity) : 100);
         await executeMySQL(
           'INSERT INTO product_variants (product_id, title, variant_name, price_inr, price_usd, sku, stock) VALUES (?, ?, ?, ?, ?, ?, ?)',
-          [id, v.title || v.name || v.variant_name || '', v.variant_name || v.name || v.title || '', vPriceInr, vPriceUsd, vSku, Number(v.stock || v.stock_quantity || 100)]
+          [id, v.title || v.name || v.variant_name || '', v.variant_name || v.name || v.title || '', vPriceInr, vPriceUsd, vSku, vStock]
         );
       }
     }
@@ -594,7 +691,29 @@ router.put('/api/products/:id', requireAdminAuth, async (req, res) => {
       }
     }
 
-    res.json({ success: true, id, message: 'Product updated successfully' });
+    let resolvedSlug = slug;
+    if (!resolvedSlug) {
+      const row = await executeMySQL('SELECT slug FROM products WHERE id = ? LIMIT 1', [id]);
+      if (row && row.length > 0 && row[0].slug) resolvedSlug = row[0].slug;
+      else {
+        try {
+          const sqRow = db.prepare('SELECT slug FROM products WHERE id = ? LIMIT 1').get(id);
+          resolvedSlug = sqRow?.slug || String(id);
+        } catch (e) {
+          resolvedSlug = String(id);
+        }
+      }
+    }
+
+    res.json({
+      success: true,
+      id: Number(id),
+      slug: resolvedSlug,
+      seo_title: hasSeoTitle ? seo_title : undefined,
+      seo_description: hasSeoDesc ? seo_description : undefined,
+      status: status || undefined,
+      message: 'Product updated successfully'
+    });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

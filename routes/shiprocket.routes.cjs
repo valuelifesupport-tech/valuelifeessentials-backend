@@ -44,7 +44,7 @@ router.post('/api/shipping/shiprocket/create-shipment', requireAdminAuth, async 
 
     const effectivePickupLocation = (pickup_location && String(pickup_location).trim()) 
       ? String(pickup_location).trim() 
-      : (process.env.SHIPROCKET_PICKUP_LOCATION || 'Primary');
+      : (process.env.SHIPROCKET_PICKUP_LOCATION || 'Home');
 
     // Fetch order record
     const ordRows = await executeMySQL('SELECT * FROM orders WHERE id = ? OR order_number = ?', [order_id, order_id]);
@@ -348,6 +348,15 @@ router.post('/api/shipping/shiprocket/cancel', requireAdminAuth, async (req, res
 // 9. SHIPROCKET REAL-TIME TRACKING WEBHOOK
 router.post('/api/shipping/shiprocket/webhook', async (req, res) => {
   try {
+    // Enforce shared webhook secret header if configured in environment / Shiprocket dashboard
+    const expectedSecret = process.env.SHIPROCKET_WEBHOOK_SECRET;
+    if (expectedSecret) {
+      const providedToken = req.headers['x-api-key'] || req.headers['x-shiprocket-token'] || '';
+      if (String(providedToken) !== String(expectedSecret)) {
+        return res.status(401).json({ success: false, error: 'Unauthorized webhook token' });
+      }
+    }
+
     const payload = req.body || {};
     const {
       awb,

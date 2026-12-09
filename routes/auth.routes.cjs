@@ -58,7 +58,7 @@ function sanitizeCustomerUser(u) {
     role: u.role || 'CUSTOMER',
     address: u.address || '',
     city: u.city || '',
-    state: u.state || 'Madhya Pradesh',
+    state: u.state || '',
     pincode: u.pincode || '',
     gstin_number: u.gstin_number || '',
     business_name: u.business_name || '',
@@ -1200,7 +1200,7 @@ router.get('/api/users/:email/profile', optionalAdminAuth, optionalCustomerAuth,
 
           await executeMySQL(
             'UPDATE users SET address = ?, city = ?, state = ?, pincode = ? WHERE id = ?',
-            [u.address || '', u.city || '', u.state || 'Madhya Pradesh', u.pincode || '', u.id]
+            [u.address || '', u.city || '', u.state || '', u.pincode || '', u.id]
           );
         }
       } catch (e) {}
@@ -1225,7 +1225,7 @@ router.get('/api/users/:email/profile', optionalAdminAuth, optionalCustomerAuth,
         phone: u.phone || '',
         address: u.address || '',
         city: u.city || '',
-        state: u.state || 'Madhya Pradesh',
+        state: u.state || '',
         pincode: u.pincode || '',
         type: 'Home',
         is_default: true
@@ -1496,7 +1496,7 @@ router.put('/api/users/:email/profile', optionalAdminAuth, optionalCustomerAuth,
           phone: cleanPhone || '',
           address: address || '',
           city: city || '',
-          state: state || 'Madhya Pradesh',
+          state: state || '',
           pincode: pincode || '',
           type: 'Home',
           is_default: true
