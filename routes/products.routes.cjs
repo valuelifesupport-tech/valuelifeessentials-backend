@@ -3,6 +3,18 @@ const router = express.Router();
 const { db, executeMySQL } = require('../config/database.cjs');
 const { requireAdminAuth } = require('../middleware/auth.cjs');
 const { isSkuTaken, generateUniqueSku } = require('../utils/sku.cjs');
+const {
+  buildProductExportCsv,
+  createEmptyTemplateCsv,
+  parseCsvText,
+  groupCsvRowsToProductPayloads
+} = require('../utils/productCsv.cjs');
+const {
+  getTableColumns,
+  createRunner,
+  syncProductVariantsList,
+  processProductBulkImport
+} = require('../utils/productBulkCsv.cjs');
 
 function generateSlug(text) {
   return text.toString().toLowerCase().trim()
@@ -174,6 +186,160 @@ router.get('/api/products', async (req, res) => {
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
+});
+
+// Helper: handle both pre-parsed groups[] payloads and raw CSV text payloads
+function extractBulkGroupsFromRequest(body = {}) {
+  if (Array.isArray(body.groups)) {
+    return body.groups;
+  }
+  if (typeof body.csvText === 'string' && body.csvText.trim()) {
+    const { headers, rows } = parseCsvText(body.csvText);
+    if (!headers.length || !rows.length) {
+      return [];
+    }
+    return groupCsvRowsToProductPayloads(headers, rows);
+  }
+  return null;
+}
+
+async function handleBulkCsvAction(req, res, forceDryRun) {
+  try {
+    const groups = extractBulkGroupsFromRequest(req.body || {});
+    if (groups === null) {
+      return res.status(400).json({ error: 'Provide either groups[] or non-empty csvText in request body.' });
+    }
+    if (groups.length === 0) {
+      return res.status(400).json({ error: 'CSV contains no product or variant rows to process.' });
+    }
+
+    const result = await processProductBulkImport({
+      groups,
+      dryRun: forceDryRun,
+      replaceMissingVariants: Boolean(req.body?.replaceMissingVariants),
+      clearBlankImages: Boolean(req.body?.clearBlankImages),
+      clearBlankCollections: Boolean(req.body?.clearBlankCollections)
+    });
+    return res.json(result);
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+}
+
+// GET Complete A-to-Z Catalog Export CSV (Admin Only — must stay BEFORE /api/products/:slug)
+router.get('/api/products/export-csv', requireAdminAuth, async (req, res) => {
+  setNoStoreHeaders(res);
+  try {
+    const runner = createRunner();
+    const { status, category, category_id, collection, search } = req.query;
+
+    let query = `
+      SELECT p.*
+      FROM products p
+      LEFT JOIN categories c ON p.category_id = c.id
+      WHERE 1=1
+    `;
+    const params = [];
+
+    if (status && String(status).trim().toUpperCase() !== 'ALL') {
+      query += ' AND UPPER(COALESCE(p.status, \'\')) = UPPER(?)';
+      params.push(String(status).trim());
+    }
+
+    const catFilter = category_id || category;
+    if (catFilter && String(catFilter).trim().toUpperCase() !== 'ALL') {
+      const cleanCat = String(catFilter).trim();
+      query += ' AND (p.category_id = ? OR c.slug = ? OR c.name = ?)';
+      params.push(cleanCat, cleanCat, cleanCat);
+    }
+
+    if (search && String(search).trim()) {
+      const term = `%${String(search).trim()}%`;
+      query += ' AND (p.title LIKE ? OR p.description LIKE ? OR p.sku LIKE ?)';
+      params.push(term, term, term);
+    }
+
+    query += ' ORDER BY p.id ASC';
+
+    let products = await runner.query(query, params) || [];
+
+    if (collection && String(collection).trim() && products.length > 0) {
+      const cleanCol = String(collection).trim();
+      const pcMatches = await runner.query(`
+        SELECT pc.product_id
+        FROM product_collections pc
+        LEFT JOIN collections col ON pc.collection_id = col.id
+        WHERE pc.collection_id = ? OR LOWER(col.slug) = ? OR LOWER(col.name) = ?
+      `, [cleanCol, cleanCol.toLowerCase(), cleanCol.toLowerCase()]) || [];
+      const allowedIds = new Set(pcMatches.map(r => Number(r.product_id)));
+      products = products.filter(p => allowedIds.has(Number(p.id)));
+    }
+
+    const [categories, subcategories, collections] = await Promise.all([
+      runner.query('SELECT * FROM categories ORDER BY id ASC').catch(() => []),
+      runner.query('SELECT * FROM subcategories ORDER BY id ASC').catch(() => []),
+      runner.query('SELECT * FROM collections ORDER BY id ASC').catch(() => [])
+    ]);
+
+    let images = [];
+    let variants = [];
+    let productCollections = [];
+
+    if (products.length > 0) {
+      const pids = products.map(p => p.id);
+      const inClause = pids.map(() => '?').join(',');
+      const imgCols = await getTableColumns(runner, 'product_images');
+      const imgOrder = imgCols.has('sort_order')
+        ? 'ORDER BY sort_order ASC, id ASC'
+        : (imgCols.has('is_primary') ? 'ORDER BY is_primary DESC, id ASC' : 'ORDER BY id ASC');
+
+      [images, variants, productCollections] = await Promise.all([
+        runner.query(`SELECT * FROM product_images WHERE product_id IN (${inClause}) ${imgOrder}`, pids).catch(() => []),
+        runner.query(`SELECT * FROM product_variants WHERE product_id IN (${inClause}) ORDER BY id ASC`, pids).catch(() => []),
+        runner.query(`SELECT product_id, collection_id FROM product_collections WHERE product_id IN (${inClause})`, pids).catch(() => [])
+      ]);
+    }
+
+    const csvContent = buildProductExportCsv({
+      products,
+      images,
+      variants,
+      categories,
+      subcategories,
+      collections,
+      productCollections
+    });
+
+    const dateStamp = new Date().toISOString().slice(0, 10);
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="valuelife-products-full-${dateStamp}.csv"`);
+    res.send(csvContent);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// GET Blank/Sample Product CSV Import Template (Admin Only)
+router.get('/api/products/export-template-csv', requireAdminAuth, async (req, res) => {
+  setNoStoreHeaders(res);
+  try {
+    const csvContent = createEmptyTemplateCsv();
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="valuelife-products-import-template.csv"');
+    res.send(csvContent);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// POST Dry-Run Validation & Diff Preview for Bulk CSV (Admin Only)
+router.post('/api/products/bulk-validate', requireAdminAuth, async (req, res) => {
+  return handleBulkCsvAction(req, res, true);
+});
+
+// POST Transactional Bulk Import / Update via CSV (Admin Only)
+router.post('/api/products/bulk-import', requireAdminAuth, async (req, res) => {
+  return handleBulkCsvAction(req, res, Boolean(req.body?.dryRun));
 });
 
 // GET Product by Slug or ID
@@ -666,21 +832,12 @@ router.put('/api/products/:id', requireAdminAuth, async (req, res) => {
       }
     }
 
-    // Sync Variants if provided
+    // Sync Variants if provided (schema-aware across MySQL & SQLite, preserving discount/compare/image fields)
     if (Array.isArray(variants)) {
-      await executeMySQL('DELETE FROM product_variants WHERE product_id = ?', [id]);
-      for (const v of variants) {
-        const vSku = v.sku ? String(v.sku).trim().toUpperCase() : await generateUniqueSku('VL');
-        const vPriceInr = Number(v.price_inr || v.price || price_inr || 0);
-        const vPriceUsd = Number(v.price_usd || (Math.round(vPriceInr / 83 * 100) / 100));
-        const vStock = (v.stock !== undefined && v.stock !== null && v.stock !== '')
-          ? Number(v.stock)
-          : ((v.stock_quantity !== undefined && v.stock_quantity !== null && v.stock_quantity !== '') ? Number(v.stock_quantity) : 100);
-        await executeMySQL(
-          'INSERT INTO product_variants (product_id, title, variant_name, price_inr, price_usd, sku, stock) VALUES (?, ?, ?, ?, ?, ?, ?)',
-          [id, v.title || v.name || v.variant_name || '', v.variant_name || v.name || v.title || '', vPriceInr, vPriceUsd, vSku, vStock]
-        );
-      }
+      await syncProductVariantsList(createRunner(), id, variants, price_inr || 0, {
+        mode: 'replace',
+        fallbackImage: primaryImage
+      });
     }
 
     // Sync Collections if provided
