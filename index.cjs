@@ -148,6 +148,7 @@ app.use(require('./routes/analytics.routes.cjs'));
 app.use(require('./routes/users.routes.cjs'));
 app.use(require('./routes/auth.routes.cjs'));
 app.use(require('./routes/payment.routes.cjs'));
+app.use(require('./routes/merchant.routes.cjs'));
 app.use(require('./routes/products.routes.cjs'));
 app.use(require('./routes/orders.routes.cjs'));
 app.use(require('./routes/shiprocket.routes.cjs'));

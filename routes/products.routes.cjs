@@ -15,6 +15,41 @@ const {
   syncProductVariantsList,
   processProductBulkImport
 } = require('../utils/productBulkCsv.cjs');
+const {
+  triggerBackgroundProductSync,
+  triggerBackgroundProductDelete,
+  getAllExpectedOfferIdsForProduct
+} = require('../utils/gmcSync.cjs');
+
+async function lookupVariantProductId(variantId) {
+  try {
+    const myRows = await executeMySQL('SELECT product_id FROM product_variants WHERE id = ?', [variantId]);
+    if (Array.isArray(myRows) && myRows[0]?.product_id) return Number(myRows[0].product_id);
+  } catch (e) {}
+  try {
+    const row = db.prepare('SELECT product_id FROM product_variants WHERE id = ?').get(variantId);
+    if (row?.product_id) return Number(row.product_id);
+  } catch (e) {}
+  return null;
+}
+
+async function lookupProductOfferSnapshot(productId) {
+  try {
+    const myProds = await executeMySQL('SELECT id, sku FROM products WHERE id = ?', [productId]);
+    if (Array.isArray(myProds) && myProds[0]) {
+      const myVars = await executeMySQL('SELECT id, sku FROM product_variants WHERE product_id = ?', [productId]).catch(() => []);
+      return { id: myProds[0].id, sku: myProds[0].sku, variants: myVars || [] };
+    }
+  } catch (e) {}
+  try {
+    const pRow = db.prepare('SELECT id, sku FROM products WHERE id = ?').get(productId);
+    if (pRow) {
+      const vRows = db.prepare('SELECT id, sku FROM product_variants WHERE product_id = ?').all(productId);
+      return { id: pRow.id, sku: pRow.sku, variants: vRows || [] };
+    }
+  } catch (e) {}
+  return { id: productId, sku: null, variants: [] };
+}
 
 function generateSlug(text) {
   return text.toString().toLowerCase().trim()
@@ -658,6 +693,8 @@ router.post('/api/products', requireAdminAuth, async (req, res) => {
       }
     }
 
+    triggerBackgroundProductSync(newId);
+
     res.json({
       id: newId,
       title,
@@ -874,6 +911,8 @@ router.put('/api/products/:id', requireAdminAuth, async (req, res) => {
       }
     }
 
+    triggerBackgroundProductSync(id);
+
     res.json({
       success: true,
       id: Number(id),
@@ -903,6 +942,8 @@ router.all(['/api/products/:id/stock'], requireAdminAuth, async (req, res) => {
       db.prepare('UPDATE products SET stock = ? WHERE id = ?').run(newStock, productId);
     } catch (e) {}
 
+    triggerBackgroundProductSync(productId);
+
     res.json({ success: true, product_id: productId, stock: newStock, message: 'Product stock updated successfully' });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -923,6 +964,9 @@ router.all(['/api/variants/:id/stock', '/api/products/variants/:id/stock'], requ
     try {
       db.prepare('UPDATE product_variants SET stock = ? WHERE id = ?').run(newStock, variantId);
     } catch (e) {}
+
+    const parentProdId = await lookupVariantProductId(variantId);
+    if (parentProdId) triggerBackgroundProductSync(parentProdId);
 
     res.json({ success: true, variant_id: variantId, stock: newStock, message: 'Variant stock updated successfully' });
   } catch (err) {
@@ -978,6 +1022,8 @@ router.post(['/api/products/:id/variants', '/api/variants'], requireAdminAuth, a
       `).run(newVariantId, productId, vName, vName, vSku, vPriceInr, vPriceUsd, vStock);
     } catch (e) {}
 
+    triggerBackgroundProductSync(productId);
+
     res.json({
       success: true,
       variant: {
@@ -1000,10 +1046,12 @@ router.post(['/api/products/:id/variants', '/api/variants'], requireAdminAuth, a
 router.delete(['/api/variants/:id', '/api/products/variants/:id', '/api/admin/variants/:id'], requireAdminAuth, async (req, res) => {
   try {
     const variantId = req.params.id;
+    const parentProdId = await lookupVariantProductId(variantId);
     await executeMySQL('DELETE FROM product_variants WHERE id = ?', [variantId]);
     try {
       db.prepare('DELETE FROM product_variants WHERE id = ?').run(variantId);
     } catch (e) {}
+    if (parentProdId) triggerBackgroundProductSync(parentProdId);
     res.json({ success: true, message: 'Variant deleted successfully' });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -1019,6 +1067,7 @@ router.put(['/api/products/:id/stock', '/api/admin/products/:id/stock'], require
     try {
       db.prepare('UPDATE products SET stock = ? WHERE id = ?').run(stock, id);
     } catch (e) {}
+    triggerBackgroundProductSync(id);
     res.json({ success: true, id: Number(id), stock });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -1034,6 +1083,8 @@ router.put(['/api/variants/:id/stock', '/api/products/variants/:id/stock', '/api
     try {
       db.prepare('UPDATE product_variants SET stock = ? WHERE id = ?').run(stock, id);
     } catch (e) {}
+    const parentProdId = await lookupVariantProductId(id);
+    if (parentProdId) triggerBackgroundProductSync(parentProdId);
     res.json({ success: true, id: Number(id), stock });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -1068,6 +1119,9 @@ router.delete('/api/products/purge-all', requireAdminAuth, async (req, res) => {
 router.delete('/api/products/:id', requireAdminAuth, async (req, res) => {
   try {
     const id = req.params.id;
+    const snapshot = await lookupProductOfferSnapshot(id);
+    const offerIdsToDelete = getAllExpectedOfferIdsForProduct(snapshot);
+
     await executeMySQL('DELETE FROM product_variants WHERE product_id = ?', [id]);
     await executeMySQL('DELETE FROM product_images WHERE product_id = ?', [id]);
     await executeMySQL('DELETE FROM product_collections WHERE product_id = ?', [id]);
@@ -1081,6 +1135,8 @@ router.delete('/api/products/:id', requireAdminAuth, async (req, res) => {
       db.prepare('DELETE FROM product_reviews WHERE product_id = ?').run(id);
       db.prepare('DELETE FROM products WHERE id = ?').run(id);
     } catch (e) {}
+
+    triggerBackgroundProductDelete(offerIdsToDelete);
 
     res.json({ success: true, message: 'Product deleted' });
   } catch (err) {

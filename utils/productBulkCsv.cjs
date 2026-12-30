@@ -293,6 +293,7 @@ async function processProductBulkImport({
   const mysqlConn = pool ? await pool.getConnection() : null;
   const runner = createRunner(mysqlConn);
 
+  const syncedProductIds = [];
   const summary = {
     dryRun: Boolean(dryRun),
     totalGroups: groups.length,
@@ -800,6 +801,9 @@ async function processProductBulkImport({
           await runner.query(`RELEASE SAVEPOINT ${savepointName}`);
         }
         recordSuccessPreview(targetProductId);
+        if (!dryRun && targetProductId) {
+          syncedProductIds.push(Number(targetProductId));
+        }
       } catch (innerErr) {
         if (mysqlConn) {
           try { await runner.query(`ROLLBACK TO SAVEPOINT ${savepointName}`); } catch (_) {}
@@ -816,6 +820,15 @@ async function processProductBulkImport({
 
     if (mysqlConn) {
       await mysqlConn.commit();
+    }
+
+    if (!dryRun && syncedProductIds.length > 0) {
+      try {
+        const { triggerBackgroundBulkSync } = require('./gmcSync.cjs');
+        triggerBackgroundBulkSync(syncedProductIds);
+      } catch (e) {
+        // Non-blocking GMC background sync hook
+      }
     }
   } catch (err) {
     if (mysqlConn) {
