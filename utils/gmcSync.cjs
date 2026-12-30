@@ -330,30 +330,32 @@ function classifyGoogleError(status, payload, cfg = {}) {
   const errObj = payload?.error || {};
   const details = Array.isArray(errObj.details) ? errObj.details : [];
   const infoReason = details.find(d => d?.reason)?.reason || '';
+  const metaReason = details.find(d => d?.metadata?.REASON)?.metadata?.REASON || '';
   const msg = String(errObj.message || payload?.message || `HTTP ${status}`);
   const saEmail = cfg.clientEmail || 'your Google service account email';
   const accountId = cfg.accountId || '<Merchant Center ID>';
 
-  if (status === 401 || status === 403 || infoReason === 'PERMISSION_DENIED_ACCOUNTS' || /doesn'?t have access|PERMISSION_DENIED/i.test(msg)) {
+  if (metaReason === 'GCP_NOT_REGISTERED' || /not registered with the merchant account|registerGcp/i.test(msg)) {
+    return {
+      issueCode: 'GCP_NOT_REGISTERED',
+      message: msg,
+      fixSteps: [
+        'Click "Test & Register GCP" in this panel so your Google Cloud Project is linked to Merchant Center.',
+        'If you just registered it, wait 1-5 minutes for Google backend propagation and click "Refresh Status".'
+      ]
+    };
+  }
+
+  if (status === 401 || status === 403 || infoReason === 'PERMISSION_DENIED_ACCOUNTS' || metaReason === 'PERMISSION_DENIED_ACCOUNTS' || /doesn'?t have access|does not have access|PERMISSION_DENIED/i.test(msg)) {
     return {
       issueCode: 'PERMISSION_DENIED_ACCOUNTS',
       message: msg,
       fixSteps: [
         `Open Google Merchant Center (Account ${accountId}).`,
-        'Go to Settings (gear icon) -> People and access -> Click "+ Add people".',
+        'Go to Settings (gear icon) -> People and access -> Under "People" (NOT Email-only access), click "+ Add person".',
         `Paste service account email: ${saEmail}`,
-        'Assign role "Admin" (required for Merchant API & GCP developer registration) and click Save.',
+        'Enable Role "Admin" (plus Standard / Performance) so Status becomes "Verified", and click Save.',
         'Return here and click "Test & Register GCP".'
-      ]
-    };
-  }
-
-  if (/developer|registerGcp|GCP/i.test(msg) && status === 403) {
-    return {
-      issueCode: 'GCP_NOT_REGISTERED',
-      message: msg,
-      fixSteps: [
-        'Click "Test & Register GCP" in this panel so your GCP project is registered with Google Merchant Center.'
       ]
     };
   }

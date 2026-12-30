@@ -85,18 +85,9 @@ router.post('/api/admin/merchant/register', requireAdminAuth, async (req, res) =
     }
 
     const developerEmail = String(req.body?.developerEmail || cfg.developerEmail || '').trim();
-    const probe = await probeMerchantConnection(cfg);
-    if (!probe.accountOk) {
-      return res.status(400).json({
-        success: false,
-        probe,
-        issueCode: probe.issueCode,
-        error: probe.error,
-        fixSteps: probe.fixSteps
-      });
-    }
-
     const reg = await registerGcpDeveloper(cfg, developerEmail);
+    const probe = await probeMerchantConnection(cfg);
+
     if (!reg.success) {
       return res.status(400).json({
         success: false,
