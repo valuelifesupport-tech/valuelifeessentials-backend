@@ -335,7 +335,7 @@ function classifyGoogleError(status, payload, cfg = {}) {
   const saEmail = cfg.clientEmail || 'your Google service account email';
   const accountId = cfg.accountId || '<Merchant Center ID>';
 
-  if (metaReason === 'GCP_NOT_REGISTERED' || /not registered with the merchant account|registerGcp/i.test(msg)) {
+  if (metaReason === 'GCP_NOT_REGISTERED' || /not registered with the merchant account/i.test(msg)) {
     return {
       issueCode: 'GCP_NOT_REGISTERED',
       message: msg,
@@ -499,6 +499,15 @@ async function registerGcpDeveloper(cfg, developerEmail = '', { runner, deps = {
   const res = await merchantRequest('POST', url, token, { developerEmail: email }, deps);
 
   if (!res.ok) {
+    const rawMsg = String(res.data?.error?.message || res.data?.message || '');
+    if (/already registered/i.test(rawMsg)) {
+      await saveMerchantConfig({ developerEmail: email, gcpRegistered: true }, { runner });
+      return {
+        success: true,
+        alreadyRegistered: true,
+        registration: { alreadyRegistered: true, message: rawMsg }
+      };
+    }
     const diag = classifyGoogleError(res.status, res.data, cfg);
     return {
       success: false,
