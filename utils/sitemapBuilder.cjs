@@ -101,13 +101,18 @@ function buildSitemapXml({
     addEntry(`/blog/${slug}`, maxIsoDate(blog.updated_at, blog.created_at));
   }
 
-  // 6. Published Custom CMS Pages (skip 'blog' alias already handled at /blog)
+  // 6. Published Custom CMS Pages (skip canonical aliases duplicated elsewhere)
+  const ignoredPageSlugs = new Set(['blog', 'cancellation-policy', 'returns-refund', 'contact', 'about']);
   for (const pg of pages || []) {
     if (pg?.is_published !== undefined && Number(pg.is_published) === 0) continue;
     const slug = String(pg?.slug || '').trim();
-    if (!slug || slug.toLowerCase() === 'blog') continue;
+    if (!slug || ignoredPageSlugs.has(slug.toLowerCase())) continue;
     addEntry(`/pages/${slug}`, maxIsoDate(pg.updated_at, pg.created_at));
   }
+
+  // Ensure built-in fallback CMS pages referenced in Footer/navigation are present
+  addEntry('/pages/faq', today);
+  addEntry('/pages/track-order', today);
 
   let xml = '<?xml version="1.0" encoding="UTF-8"?>\n';
   xml += '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n';

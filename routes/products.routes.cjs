@@ -133,7 +133,19 @@ router.get('/api/products', async (req, res) => {
       if (pcRows && pcRows.length > 0) {
         const colPids = new Set(pcRows.map(r => r.product_id));
         prods = prods.filter(p => colPids.has(p.id));
+      } else {
+        prods = [];
       }
+    }
+
+    // Honor optional limit/offset pagination cleanly
+    const reqOffset = Number(req.query.offset);
+    const reqLimit = Number(req.query.limit);
+    if (Number.isInteger(reqOffset) && reqOffset > 0) {
+      prods = prods.slice(reqOffset);
+    }
+    if (Number.isInteger(reqLimit) && reqLimit > 0) {
+      prods = prods.slice(0, reqLimit);
     }
 
     if (prods.length === 0) return res.json([]);

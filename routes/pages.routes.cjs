@@ -242,7 +242,18 @@ router.get('/api/pages/:slug', async (req, res) => {
 <ul>
   <li><strong>Are ValueLife products 100% natural?</strong> Yes, all products are natural, lab-tested, and free of synthetic toxins.</li>
   <li><strong>Do you offer Cash on Delivery (COD)?</strong> Yes, COD is available across most Indian postal pin codes.</li>
-  <li><strong>How do I track my order?</strong> Use the Track Order page or contact us on WhatsApp at ${process.env.STORE_PHONE || '+91 78931 00755'} with your Order ID.</li>
+  <li><strong>How do I track my order?</strong> Use the <a href="/pages/track-order">Track Order</a> page or contact us on WhatsApp at ${process.env.STORE_PHONE || '+91 78931 00755'} with your Order ID.</li>
+</ul>`
+      },
+      'track-order': {
+        title: 'Track Your Order',
+        content: `<h2>Real-Time Order &amp; Shipment Tracking</h2>
+<p>Every order placed on ValueLife Essentials is dispatched from our central fulfillment hub in Hyderabad with live courier tracking (Delhivery, Bluedart, DTDC, India Post via Shiprocket).</p>
+<h3>How to Check Your Order Status</h3>
+<ul>
+  <li><strong>Registered Account Tracking:</strong> Sign in to <a href="/account">My Account &amp; Orders</a> using your mobile number or email to view live order status, AWB tracking numbers, and tax invoices.</li>
+  <li><strong>SMS &amp; WhatsApp Updates:</strong> Tracking links are sent automatically via SMS and WhatsApp as soon as your shipment is picked up.</li>
+  <li><strong>Need Help?</strong> Contact support with your Order ID on WhatsApp at <a href="https://wa.me/${process.env.STORE_WHATSAPP || '917893100755'}">${process.env.STORE_PHONE || '+91 78931 00755'}</a> or email <a href="mailto:valuelifesupport@gmail.com">valuelifesupport@gmail.com</a>.</li>
 </ul>`
       }
     };

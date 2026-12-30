@@ -43,6 +43,7 @@ Allow: /
 Disallow: /admin
 Disallow: /admin/
 Disallow: /api/
+Disallow: /seo-pages/
 
 # XML Sitemaps
 Sitemap: ${STOREFRONT_URL}/sitemap.xml
