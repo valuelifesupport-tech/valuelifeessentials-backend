@@ -11,7 +11,9 @@ const ALLOWED_SETTINGS_COLS = new Set([
   'store_logo', 'store_favicon', 'currency', 'shipping_fee', 'free_shipping_threshold',
   'address_line1', 'address_line2', 'city', 'state', 'country', 'pincode',
   'instagram_url', 'facebook_url', 'twitter_url', 'youtube_url', 'whatsapp_number',
-  'google_analytics_id', 'meta_pixel_id', 'maintenance_mode', 'maintenance_password',
+  'google_analytics_id', 'meta_pixel_id', 'gtm_container_id', 'google_site_verification',
+  'custom_head_code', 'custom_body_code',
+  'maintenance_mode', 'maintenance_password',
   'default_gst_percent', 'gst_type', 'all_prices_include_tax', 'store_state', 'legal_business_name', 'federal_tax_rate',
   'enable_free_shipping'
 ]);
@@ -52,9 +54,41 @@ function sanitizeKeys(fields, allowedSet) {
   return Object.keys(fields).filter(k => k !== 'id' && k !== 'updated_at' && allowedSet.has(k));
 }
 
+let headerScriptColumnsEnsured = false;
+async function ensureHeaderScriptColumns() {
+  if (headerScriptColumnsEnsured) return;
+  const alterStmts = [
+    'ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS google_analytics_id VARCHAR(255)',
+    'ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS meta_pixel_id VARCHAR(255)',
+    'ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS gtm_container_id VARCHAR(100)',
+    'ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS google_site_verification VARCHAR(500)',
+    'ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS custom_head_code LONGTEXT',
+    'ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS custom_body_code LONGTEXT'
+  ];
+  for (const sql of alterStmts) {
+    try {
+      await executeMySQL(sql);
+    } catch (e) {}
+  }
+  const sqliteCols = [
+    'ALTER TABLE store_settings ADD COLUMN gtm_container_id TEXT',
+    'ALTER TABLE store_settings ADD COLUMN google_site_verification TEXT',
+    'ALTER TABLE store_settings ADD COLUMN custom_head_code TEXT',
+    'ALTER TABLE store_settings ADD COLUMN custom_body_code TEXT'
+  ];
+  for (const sql of sqliteCols) {
+    try {
+      db.exec(sql);
+    } catch (e) {}
+  }
+  headerScriptColumnsEnsured = true;
+}
+
 // GET Store Settings
 router.get(['/api/settings', '/api/admin/settings'], async (req, res) => {
+  res.set('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
   try {
+    await ensureHeaderScriptColumns();
     const myRows = await executeMySQL('SELECT * FROM store_settings WHERE id = 1');
     if (myRows && myRows.length > 0) {
       return res.json(myRows[0]);
@@ -84,6 +118,7 @@ router.get(['/api/settings', '/api/admin/settings'], async (req, res) => {
 // PUT Update Store Settings
 router.put(['/api/settings', '/api/admin/settings'], requireAdminAuth, async (req, res) => {
   try {
+    await ensureHeaderScriptColumns();
     const fields = req.body;
     const keys = sanitizeKeys(fields, ALLOWED_SETTINGS_COLS);
     if (keys.length === 0) return res.json({ success: true });

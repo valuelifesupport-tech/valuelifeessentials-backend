@@ -649,6 +649,10 @@ function initDb(db) {
   try { db.exec(`ALTER TABLE store_settings ADD COLUMN whatsapp_number TEXT`); } catch (e) {}
   try { db.exec(`ALTER TABLE store_settings ADD COLUMN google_analytics_id TEXT`); } catch (e) {}
   try { db.exec(`ALTER TABLE store_settings ADD COLUMN meta_pixel_id TEXT`); } catch (e) {}
+  try { db.exec(`ALTER TABLE store_settings ADD COLUMN gtm_container_id TEXT`); } catch (e) {}
+  try { db.exec(`ALTER TABLE store_settings ADD COLUMN google_site_verification TEXT`); } catch (e) {}
+  try { db.exec(`ALTER TABLE store_settings ADD COLUMN custom_head_code TEXT`); } catch (e) {}
+  try { db.exec(`ALTER TABLE store_settings ADD COLUMN custom_body_code TEXT`); } catch (e) {}
   try { db.exec(`ALTER TABLE store_settings ADD COLUMN maintenance_mode INTEGER DEFAULT 0`); } catch (e) {}
   try { db.exec(`ALTER TABLE store_settings ADD COLUMN maintenance_password TEXT`); } catch (e) {}
 
