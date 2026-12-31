@@ -319,7 +319,7 @@ router.post(['/api/payment/verify', '/api/payment/razorpay/verify'], async (req,
     let confirmedOrder = null;
     if (targetOrderId) {
       const ordRows = await executeMySQL(
-        'SELECT id, order_number, customer_name, customer_email, customer_phone, total_amount, payable_amount, paid_amount, remaining_amount, cod_balance_amount, is_partial_payment, payment_mode, shipping_address, payment_status FROM orders WHERE id = ? OR order_number = ?',
+        'SELECT id, order_number, customer_name, customer_email, customer_phone, total_amount, payable_amount, paid_amount, remaining_amount, cod_balance_amount, is_partial_payment, payment_mode, shipping_address, shipping_pincode, shipping_state, country, items_json, payment_status FROM orders WHERE id = ? OR order_number = ?',
         [targetOrderId, targetOrderId]
       );
       if (ordRows && ordRows.length > 0) {
@@ -365,10 +365,18 @@ router.post(['/api/payment/verify', '/api/payment/razorpay/verify'], async (req,
             .run(newPayStatus, newPaidAmount, newRemainingAmount, updatedTxn ? updatedTxn.transaction_id : transaction_id, ord.id);
         } catch (e) {}
 
+        let parsedOrderItems = [];
+        try {
+          parsedOrderItems = typeof ord.items_json === 'string' ? JSON.parse(ord.items_json) : (ord.items_json || []);
+        } catch (e) {
+          parsedOrderItems = [];
+        }
+
         confirmedOrder = {
           ...ord,
           order_id: ord.id,
           order_number: ord.order_number,
+          items: Array.isArray(parsedOrderItems) ? parsedOrderItems : [],
           payment_status: newPayStatus,
           order_status: 'PROCESSING',
           paid_amount: newPaidAmount,

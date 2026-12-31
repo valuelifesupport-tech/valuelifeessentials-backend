@@ -653,6 +653,11 @@ function initDb(db) {
   try { db.exec(`ALTER TABLE store_settings ADD COLUMN google_site_verification TEXT`); } catch (e) {}
   try { db.exec(`ALTER TABLE store_settings ADD COLUMN custom_head_code TEXT`); } catch (e) {}
   try { db.exec(`ALTER TABLE store_settings ADD COLUMN custom_body_code TEXT`); } catch (e) {}
+  try { db.exec(`ALTER TABLE store_settings ADD COLUMN gcr_enabled INTEGER DEFAULT 1`); } catch (e) {}
+  try { db.exec(`ALTER TABLE store_settings ADD COLUMN gcr_merchant_id TEXT DEFAULT '5949492143'`); } catch (e) {}
+  try { db.exec(`ALTER TABLE store_settings ADD COLUMN gcr_opt_in_style TEXT DEFAULT 'CENTER_DIALOG'`); } catch (e) {}
+  try { db.exec(`ALTER TABLE store_settings ADD COLUMN gcr_badge_enabled INTEGER DEFAULT 0`); } catch (e) {}
+  try { db.exec(`ALTER TABLE store_settings ADD COLUMN gcr_badge_position TEXT DEFAULT 'BOTTOM_RIGHT'`); } catch (e) {}
   try { db.exec(`ALTER TABLE store_settings ADD COLUMN maintenance_mode INTEGER DEFAULT 0`); } catch (e) {}
   try { db.exec(`ALTER TABLE store_settings ADD COLUMN maintenance_password TEXT`); } catch (e) {}
 

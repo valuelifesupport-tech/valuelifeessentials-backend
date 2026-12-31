@@ -13,6 +13,7 @@ const ALLOWED_SETTINGS_COLS = new Set([
   'instagram_url', 'facebook_url', 'twitter_url', 'youtube_url', 'whatsapp_number',
   'google_analytics_id', 'meta_pixel_id', 'gtm_container_id', 'google_site_verification',
   'custom_head_code', 'custom_body_code',
+  'gcr_enabled', 'gcr_merchant_id', 'gcr_opt_in_style', 'gcr_badge_enabled', 'gcr_badge_position',
   'maintenance_mode', 'maintenance_password',
   'default_gst_percent', 'gst_type', 'all_prices_include_tax', 'store_state', 'legal_business_name', 'federal_tax_rate',
   'enable_free_shipping'
@@ -63,7 +64,12 @@ async function ensureHeaderScriptColumns() {
     'ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS gtm_container_id VARCHAR(100)',
     'ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS google_site_verification VARCHAR(500)',
     'ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS custom_head_code LONGTEXT',
-    'ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS custom_body_code LONGTEXT'
+    'ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS custom_body_code LONGTEXT',
+    'ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS gcr_enabled INT DEFAULT 1',
+    "ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS gcr_merchant_id VARCHAR(64) DEFAULT '5949492143'",
+    "ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS gcr_opt_in_style VARCHAR(50) DEFAULT 'CENTER_DIALOG'",
+    'ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS gcr_badge_enabled INT DEFAULT 0',
+    "ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS gcr_badge_position VARCHAR(50) DEFAULT 'BOTTOM_RIGHT'"
   ];
   for (const sql of alterStmts) {
     try {
@@ -74,7 +80,12 @@ async function ensureHeaderScriptColumns() {
     'ALTER TABLE store_settings ADD COLUMN gtm_container_id TEXT',
     'ALTER TABLE store_settings ADD COLUMN google_site_verification TEXT',
     'ALTER TABLE store_settings ADD COLUMN custom_head_code TEXT',
-    'ALTER TABLE store_settings ADD COLUMN custom_body_code TEXT'
+    'ALTER TABLE store_settings ADD COLUMN custom_body_code TEXT',
+    'ALTER TABLE store_settings ADD COLUMN gcr_enabled INTEGER DEFAULT 1',
+    "ALTER TABLE store_settings ADD COLUMN gcr_merchant_id TEXT DEFAULT '5949492143'",
+    "ALTER TABLE store_settings ADD COLUMN gcr_opt_in_style TEXT DEFAULT 'CENTER_DIALOG'",
+    'ALTER TABLE store_settings ADD COLUMN gcr_badge_enabled INTEGER DEFAULT 0',
+    "ALTER TABLE store_settings ADD COLUMN gcr_badge_position TEXT DEFAULT 'BOTTOM_RIGHT'"
   ];
   for (const sql of sqliteCols) {
     try {
@@ -108,7 +119,12 @@ router.get(['/api/settings', '/api/admin/settings'], async (req, res) => {
       enable_partial_payment: 1,
       prepaid_discount_percent: 5,
       enable_gst: 1,
-      gstin_number: process.env.STORE_GSTIN || ''
+      gstin_number: process.env.STORE_GSTIN || '',
+      gcr_enabled: 1,
+      gcr_merchant_id: process.env.GMC_ACCOUNT_ID || '5949492143',
+      gcr_opt_in_style: 'CENTER_DIALOG',
+      gcr_badge_enabled: 0,
+      gcr_badge_position: 'BOTTOM_RIGHT'
     });
   } catch (err) {
     res.status(500).json({ error: err.message });

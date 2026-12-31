@@ -93,13 +93,13 @@ async function verifyAndCalculateOrderPricing(items = [], couponCode = null) {
 
     // 2. Fetch Product from Hostinger MySQL (or SQLite fallback)
     let prodRows = await executeMySQL(
-      'SELECT id, title, sku, price_inr, discount_inr, stock, gst_percent, gst_rate, image_url, thumbnail FROM products WHERE id = ?',
+      'SELECT id, title, sku, barcode, price_inr, discount_inr, stock, gst_percent, gst_rate, image_url, thumbnail FROM products WHERE id = ?',
       [pId]
     );
 
     if (!prodRows || prodRows.length === 0) {
       try {
-        const localP = db.prepare('SELECT id, title, sku, price_inr, discount_inr, stock, gst_percent, gst_rate, image_url FROM products WHERE id = ?').get(pId);
+        const localP = db.prepare('SELECT id, title, sku, barcode, price_inr, discount_inr, stock, gst_percent, gst_rate, image_url FROM products WHERE id = ?').get(pId);
         if (localP) prodRows = [localP];
       } catch (e) {}
     }
@@ -210,6 +210,8 @@ async function verifyAndCalculateOrderPricing(items = [], couponCode = null) {
     totalCalculatedTax += itemGst;
 
     const itemFinalSku = varSku || prodSku;
+    const rawBarcode = String(matchedVariant?.barcode || product.barcode || '').replace(/[\s-]/g, '').trim();
+    const numericGtin = (/^\d{8,14}$/.test(rawBarcode) && !/^0+$/.test(rawBarcode)) ? rawBarcode : null;
 
     verifiedItems.push({
       product_id: product.id,
@@ -220,6 +222,8 @@ async function verifyAndCalculateOrderPricing(items = [], couponCode = null) {
       sku: itemFinalSku,
       product_sku: prodSku,
       variant_sku: varSku,
+      barcode: rawBarcode || null,
+      gtin: numericGtin,
       price: authenticUnitPrice,
       price_inr: authenticUnitPrice,
       price_usd: Math.round((authenticUnitPrice / 83) * 100) / 100,

@@ -637,6 +637,10 @@ router.post('/api/orders', async (req, res) => {
       cod_balance: codBalance,
       customer_name: rawName,
       customer_email: rawEmail,
+      shipping_city: effectiveCity,
+      shipping_state: effectiveState,
+      shipping_pincode: effectivePincode,
+      country,
       items: orderItems
     });
   } catch (err) {
